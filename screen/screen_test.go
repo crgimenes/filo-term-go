@@ -278,6 +278,7 @@ func TestDecoderMouse(t *testing.T) {
 		{"\x1b[<0;10;5M", []Mouse{{X: 9, Y: 4, Button: 0, Action: MousePress}}, nil},
 		{"\x1b[<0;10;5m", []Mouse{{X: 9, Y: 4, Button: 0, Action: MouseRelease}}, nil},
 		{"\x1b[<64;1;1M\x1b[<65;300;90M", []Mouse{{Button: -1, Action: MouseWheelUp}, {X: 299, Y: 89, Button: -1, Action: MouseWheelDown}}, nil},
+		{"\x1b[<66;1;1M\x1b[<67;1;1M", []Mouse{{Button: -1, Action: MouseWheelLeft}, {Button: -1, Action: MouseWheelRight}}, nil},
 		{"\x1b[<32;3;4M", []Mouse{{X: 2, Y: 3, Button: 0, Action: MouseDrag}}, nil},
 		{"\x1b[<18;2;2M", []Mouse{{X: 1, Y: 1, Button: 2, Action: MousePress, Mods: ModCtrl}}, nil},
 		{"\x1b[M ++" + "\x1b[M#++", []Mouse{{X: 10, Y: 10, Button: 0, Action: MousePress}, {X: 10, Y: 10, Button: -1, Action: MouseRelease}}, nil},

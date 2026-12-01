@@ -195,6 +195,11 @@ func TestTableWindow(t *testing.T) {
 	if !strings.Contains(got, "j   row") || strings.Contains(got, "more") {
 		t.Fatalf("end:\n%s", got)
 	}
+	for r, want := range map[int]int{0: -1, 1: -1, 2: 7, 4: 9, 5: -1} {
+		if got := tb.At(r); got != want {
+			t.Errorf("At(%d) = %d, want %d: rows h, i, j under the header and rule", r, got, want)
+		}
+	}
 }
 
 func TestDegenerateInputs(t *testing.T) {

@@ -18,6 +18,7 @@ type Col struct {
 type Table struct {
 	Cursor int
 	first  int
+	shown  int // rows the last Draw showed, for At
 }
 
 // FillCols gives the last column what inner leaves.
@@ -37,6 +38,7 @@ func FillCols(cols []Col, inner int) []Col {
 // Draw paints total rows from (top, left) in height rows (header and rule
 // not counted); rowOf gives row i's cells, one per column.
 func (t *Table) Draw(c *screen.Canvas, top, left int, cols []Col, total int, rowOf func(int) []string, height int) {
+	t.shown = 0
 	wide := -1
 	at := left
 	for _, col := range cols {
@@ -60,6 +62,7 @@ func (t *Table) Draw(c *screen.Canvas, top, left int, cols []Col, total int, row
 	}
 	t.first = max(0, min(t.first, total-shown))
 	shown = min(shown, total-t.first)
+	t.shown = shown
 	for r := range shown {
 		i := t.first + r
 		row := top + 2 + r
@@ -84,6 +87,15 @@ func (t *Table) Draw(c *screen.Canvas, top, left int, cols []Col, total int, row
 
 // Move takes the cursor over n rows with the arrows, a page at a time with
 // PgUp and PgDn; false means the key is not the table's.
+// At is the row the last Draw showed r rows below its top (the header is
+// row 0, the rule row 1), or -1 where no row is: what a click there hits.
+func (t *Table) At(r int) int {
+	if r < 2 || r-2 >= t.shown {
+		return -1
+	}
+	return t.first + r - 2
+}
+
 func (t *Table) Move(k screen.Key, n, page int) bool {
 	if n <= 0 {
 		t.Cursor = 0

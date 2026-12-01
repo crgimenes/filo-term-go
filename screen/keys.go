@@ -71,6 +71,8 @@ const (
 	MouseDrag
 	MouseWheelUp
 	MouseWheelDown
+	MouseWheelLeft // a trackpad swiped sideways, or a tilted wheel
+	MouseWheelRight
 )
 
 const csiMax = 32
@@ -223,7 +225,8 @@ func (d *Decoder) sgrMouse(params []byte, release bool) {
 
 // mouse decodes the button byte the two encodings share: the low two bits
 // are the button (3 is a release in X10), 4, 8 and 16 are shift, alt and
-// ctrl, 32 is motion, 64 is the wheel.
+// ctrl, 32 is motion, 64 is the wheel (the button then says up, down,
+// left, right).
 func (d *Decoder) mouse(cb, x, y int, release, x10 bool) {
 	if d.OnMouse == nil || cb < 0 || x < 0 || y < 0 {
 		return
@@ -240,10 +243,7 @@ func (d *Decoder) mouse(cb, x, y int, release, x10 bool) {
 	}
 	switch {
 	case cb&64 != 0:
-		m.Action = MouseWheelUp
-		if cb&1 != 0 {
-			m.Action = MouseWheelDown
-		}
+		m.Action = MouseWheelUp + MouseAction(cb&3)
 		m.Button = -1
 	case cb&32 != 0:
 		m.Action = MouseDrag
