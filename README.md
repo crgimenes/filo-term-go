@@ -44,6 +44,9 @@ for {
 `Canvas.String()` returns the screen as text, so a test (or an agent) reads
 a screen without a terminal.
 
+`Terminal.Mouse(true)` asks the terminal to report clicks, drags and the
+wheel; they arrive as events with `Mouse` set (SGR or X10 encoding).
+
 `Terminal.Suspend` and `Resume` hand the terminal to another program, such
 as `$EDITOR`, without the reader stealing its keys (on Unix).
 

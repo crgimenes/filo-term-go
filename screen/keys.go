@@ -54,13 +54,35 @@ func (k Key) Printable() bool {
 	return !k.IsCode() && k >= ' ' && k != 0x7f
 }
 
+// Mouse is a pointer event from a terminal asked to report them
+// (Terminal.Mouse). X and Y are cells from 0.
+type Mouse struct {
+	X, Y   int
+	Button int // 0 left, 1 middle, 2 right; -1 when the terminal does not say (an X10 release)
+	Action MouseAction
+	Mods   Key // ModShift, ModAlt, ModCtrl
+}
+
+type MouseAction int
+
+const (
+	MousePress MouseAction = iota
+	MouseRelease
+	MouseDrag
+	MouseWheelUp
+	MouseWheelDown
+)
+
 const csiMax = 32
 
 // Decoder turns terminal bytes into keys. A lone ESC is ambiguous until the
 // next byte, or the lack of one, says it was the key: the host calls Flush
-// when the line has been quiet.
+// when the line has been quiet. Mouse reports go to OnMouse; with none set
+// they are swallowed like any unknown sequence.
 type Decoder struct {
-	state int // 0 ground, 1 after ESC, 2 in CSI/SS3, 3 in a string, 4 ESC inside it
+	OnMouse func(Mouse)
+
+	state int // 0 ground, 1 after ESC, 2 in CSI/SS3, 3 in a string, 4 ESC inside it, 5 in an X10 mouse report
 	ss3   bool
 	csi   []byte
 	utf   []byte
@@ -101,6 +123,15 @@ func (d *Decoder) Feed(b byte, emit func(Key)) {
 			d.state = 1
 			return
 		}
+		if !d.ss3 && b == 'M' && len(d.csi) == 0 {
+			d.state = 5 // X10: three raw bytes follow, button, column, row
+			return
+		}
+		if !d.ss3 && (b == 'M' || b == 'm') && len(d.csi) > 0 && d.csi[0] == '<' {
+			d.state = 0
+			d.sgrMouse(d.csi[1:], b == 'm')
+			return
+		}
 		if d.ss3 || (b >= 0x40 && b <= 0x7e) {
 			d.state = 0
 			k := csiKey(d.csi, b)
@@ -126,6 +157,14 @@ func (d *Decoder) Feed(b byte, emit func(Key)) {
 		if b == '\\' {
 			d.state = 0
 		}
+		return
+	case 5:
+		d.csi = append(d.csi, b)
+		if len(d.csi) < 3 {
+			return
+		}
+		d.state = 0
+		d.mouse(int(d.csi[0])-32, int(d.csi[1])-33, int(d.csi[2])-33, false, true)
 		return
 	}
 	if b == 0x1b {
@@ -157,6 +196,64 @@ func (d *Decoder) rune(b byte, emit func(Key)) {
 	}
 	d.utf = d.utf[:0]
 	emit(Key(r))
+}
+
+// sgrMouse reads "b;x;y" of an SGR report (ESC [ < b;x;y M, m on release).
+func (d *Decoder) sgrMouse(params []byte, release bool) {
+	var p [3]int
+	np := 0
+	for _, c := range params {
+		if c == ';' {
+			np++
+			if np > 2 {
+				return
+			}
+			continue
+		}
+		if c < '0' || c > '9' || p[np] > 99999 {
+			return
+		}
+		p[np] = p[np]*10 + int(c-'0')
+	}
+	if np != 2 || p[1] < 1 || p[2] < 1 {
+		return
+	}
+	d.mouse(p[0], p[1]-1, p[2]-1, release, false)
+}
+
+// mouse decodes the button byte the two encodings share: the low two bits
+// are the button (3 is a release in X10), 4, 8 and 16 are shift, alt and
+// ctrl, 32 is motion, 64 is the wheel.
+func (d *Decoder) mouse(cb, x, y int, release, x10 bool) {
+	if d.OnMouse == nil || cb < 0 || x < 0 || y < 0 {
+		return
+	}
+	m := Mouse{X: x, Y: y, Button: cb & 3, Action: MousePress}
+	if cb&4 != 0 {
+		m.Mods |= ModShift
+	}
+	if cb&8 != 0 {
+		m.Mods |= ModAlt
+	}
+	if cb&16 != 0 {
+		m.Mods |= ModCtrl
+	}
+	switch {
+	case cb&64 != 0:
+		m.Action = MouseWheelUp
+		if cb&1 != 0 {
+			m.Action = MouseWheelDown
+		}
+		m.Button = -1
+	case cb&32 != 0:
+		m.Action = MouseDrag
+	case release:
+		m.Action = MouseRelease
+	case x10 && m.Button == 3:
+		m.Action = MouseRelease
+		m.Button = -1
+	}
+	d.OnMouse(m)
 }
 
 // csiKey maps a finished CSI/SS3 sequence to a key; 0 is none. Parameters

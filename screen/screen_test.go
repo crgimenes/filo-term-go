@@ -268,3 +268,43 @@ func TestRendererRetriesAfterFailedWrite(t *testing.T) {
 		t.Fatalf("the lost frame was not sent again: %q", out.Bytes())
 	}
 }
+
+func TestDecoderMouse(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []Mouse
+		keys []Key
+	}{
+		{"\x1b[<0;10;5M", []Mouse{{X: 9, Y: 4, Button: 0, Action: MousePress}}, nil},
+		{"\x1b[<0;10;5m", []Mouse{{X: 9, Y: 4, Button: 0, Action: MouseRelease}}, nil},
+		{"\x1b[<64;1;1M\x1b[<65;300;90M", []Mouse{{Button: -1, Action: MouseWheelUp}, {X: 299, Y: 89, Button: -1, Action: MouseWheelDown}}, nil},
+		{"\x1b[<32;3;4M", []Mouse{{X: 2, Y: 3, Button: 0, Action: MouseDrag}}, nil},
+		{"\x1b[<18;2;2M", []Mouse{{X: 1, Y: 1, Button: 2, Action: MousePress, Mods: ModCtrl}}, nil},
+		{"\x1b[M ++" + "\x1b[M#++", []Mouse{{X: 10, Y: 10, Button: 0, Action: MousePress}, {X: 10, Y: 10, Button: -1, Action: MouseRelease}}, nil},
+		{"\x1b[M`!!q", []Mouse{{Button: -1, Action: MouseWheelUp}}, []Key{'q'}},
+		{"\x1b[<0;0;5M\x1b[<1;2Mx", nil, []Key{'x'}}, // no cell 0, a missing field: dropped
+	}
+	for _, c := range cases {
+		var got []Mouse
+		var keys []Key
+		d := Decoder{OnMouse: func(m Mouse) { got = append(got, m) }}
+		for i := range len(c.in) {
+			d.Feed(c.in[i], func(k Key) { keys = append(keys, k) })
+		}
+		if len(got) != len(c.want) {
+			t.Errorf("%q: mouse %+v, want %+v", c.in, got, c.want)
+			continue
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Errorf("%q: mouse %+v, want %+v", c.in, got[i], c.want[i])
+			}
+		}
+		if !slicesEqual(keys, c.keys) {
+			t.Errorf("%q: keys %x, want %x", c.in, keys, c.keys)
+		}
+	}
+	if got := decode("\x1b[<0;10;5Mq", false); !slicesEqual(got, []Key{'q'}) {
+		t.Errorf("with no OnMouse a report must be swallowed, got %x", got)
+	}
+}

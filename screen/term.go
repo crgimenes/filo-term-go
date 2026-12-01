@@ -9,10 +9,12 @@ import (
 	"golang.org/x/term"
 )
 
-// Event is a key, or Resize with no key when the window changed size.
+// Event is a key, a mouse report (Mouse set, Key 0), or Resize with no key
+// when the window changed size.
 type Event struct {
 	Key    Key
 	Resize bool
+	Mouse  *Mouse
 }
 
 // How long the line stays quiet before a lone ESC counts as the key. Long
@@ -32,6 +34,7 @@ type Terminal struct {
 	mu     sync.Mutex // the reader holds it across one wait and one read
 	paused bool
 	closed bool
+	mouse  bool
 
 	sizeMu sync.Mutex // apart from mu, so Size never waits out a read
 	w, h   int
@@ -72,7 +75,7 @@ func (t *Terminal) enter() error {
 		return err
 	}
 	t.old = old
-	_, err = t.out.WriteString("\x1b[?1049h\x1b[?7l\x1b[?25l")
+	_, err = t.out.WriteString("\x1b[?1049h\x1b[?7l\x1b[?25l" + t.mouseMode())
 	if err != nil {
 		return errors.Join(err, t.leave()) // never hand back a terminal left raw
 	}
@@ -81,7 +84,11 @@ func (t *Terminal) enter() error {
 }
 
 func (t *Terminal) leave() error {
-	_, err := t.out.WriteString("\x1b[0m\x1b[?25h\x1b[?7h\x1b[?1049l")
+	off := ""
+	if t.mouse {
+		off = mouseOff
+	}
+	_, err := t.out.WriteString(off + "\x1b[0m\x1b[?25h\x1b[?7h\x1b[?1049l")
 	if t.old != nil {
 		err = errors.Join(err, term.Restore(int(t.in.Fd()), t.old))
 	}
@@ -137,6 +144,45 @@ func (t *Terminal) Resume() error {
 	return nil
 }
 
+// Clicks, drags (1002) and the wheel, reported as SGR (1006) where the
+// terminal knows it; the rest fall back to X10, which the Decoder also reads.
+const (
+	mouseOn  = "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
+	mouseOff = "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
+)
+
+func (t *Terminal) mouseMode() string {
+	if t.mouse {
+		return mouseOn
+	}
+	return ""
+}
+
+// Mouse asks the terminal to report the mouse as events, or to stop. While
+// it reports, selecting text takes a modifier (Fn in Terminal.app,
+// Shift in most others). Suspend gives the mouse back with the terminal and
+// Resume takes it again.
+func (t *Terminal) Mouse(on bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return ErrClosed
+	}
+	if t.mouse == on {
+		return nil
+	}
+	t.mouse = on
+	if t.paused {
+		return nil
+	}
+	seq := mouseOff
+	if on {
+		seq = mouseOn
+	}
+	_, err := t.out.WriteString(seq)
+	return err
+}
+
 // Events closes when the terminal is gone (EOF, a hangup).
 func (t *Terminal) Events() <-chan Event {
 	return t.events
@@ -162,9 +208,9 @@ func (t *Terminal) size() (w, h int) {
 
 func (t *Terminal) loop() {
 	defer close(t.events)
-	var d Decoder
-	var keys []Key
-	collect := func(k Key) { keys = append(keys, k) }
+	var evs []Event
+	d := Decoder{OnMouse: func(m Mouse) { evs = append(evs, Event{Mouse: &m}) }}
+	collect := func(k Key) { evs = append(evs, Event{Key: k}) }
 	buf := make([]byte, 256)
 	for {
 		select {
@@ -193,7 +239,7 @@ func (t *Terminal) loop() {
 		t.w, t.h = w, h
 		t.sizeMu.Unlock()
 
-		keys = keys[:0]
+		evs = evs[:0]
 		for _, b := range buf[:n] {
 			d.Feed(b, collect)
 		}
@@ -201,10 +247,9 @@ func (t *Terminal) loop() {
 			d.Flush(collect)
 		}
 		if resized {
-			keys = append(keys, 0)
+			evs = append(evs, Event{Resize: true})
 		}
-		for _, k := range keys {
-			ev := Event{Key: k, Resize: k == 0}
+		for _, ev := range evs {
 			select {
 			case t.events <- ev:
 			case <-t.done:
