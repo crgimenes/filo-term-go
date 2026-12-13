@@ -309,3 +309,22 @@ func TestDecoderMouse(t *testing.T) {
 		t.Errorf("with no OnMouse a report must be swallowed, got %x", got)
 	}
 }
+
+func TestDecoderPaste(t *testing.T) {
+	var got []string
+	d := Decoder{OnPaste: func(p Paste) { got = append(got, map[Paste]string{PasteBegin: "[", PasteEnd: "]"}[p]) }}
+	emit := func(k Key) { got = append(got, strconv.Itoa(int(k))) }
+	in := "a\x1b[200~b\rç\x1b[201~\r\x1b[20~"
+	for i := range len(in) {
+		d.Feed(in[i], emit)
+	}
+	want := []string{"97", "[", "98", "13", "231", "]", "13", strconv.Itoa(int(csiKey([]byte("20"), '~')))}
+	if strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("got %v, want %v", got, want)
+	}
+
+	out := decode("\x1b[200~x\x1b[201~\x1b[202~", false)
+	if !slicesEqual(out, []Key{'x'}) {
+		t.Errorf("with no OnPaste the marks must be swallowed, got %x", out)
+	}
+}

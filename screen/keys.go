@@ -75,14 +75,26 @@ const (
 	MouseWheelRight
 )
 
+// Paste marks the keys between PasteBegin and PasteEnd as pasted, not
+// typed: an Enter among them is a newline, not a command.
+type Paste int8
+
+const (
+	PasteNone Paste = iota
+	PasteBegin
+	PasteEnd
+)
+
 const csiMax = 32
 
 // Decoder turns terminal bytes into keys. A lone ESC is ambiguous until the
 // next byte, or the lack of one, says it was the key: the host calls Flush
-// when the line has been quiet. Mouse reports go to OnMouse; with none set
-// they are swallowed like any unknown sequence.
+// when the line has been quiet. Mouse reports go to OnMouse and paste
+// marks to OnPaste; with none set they are swallowed like any unknown
+// sequence.
 type Decoder struct {
 	OnMouse func(Mouse)
+	OnPaste func(Paste)
 
 	state int // 0 ground, 1 after ESC, 2 in CSI/SS3, 3 in a string, 4 ESC inside it, 5 in an X10 mouse report
 	ss3   bool
@@ -121,30 +133,7 @@ func (d *Decoder) Feed(b byte, emit func(Key)) {
 		emit(KeyEsc)
 		// b goes on as ordinary input: Alt+x arrives as ESC, x
 	case 2:
-		if b == 0x1b { // a sequence cut short by the next one: start over
-			d.state = 1
-			return
-		}
-		if !d.ss3 && b == 'M' && len(d.csi) == 0 {
-			d.state = 5 // X10: three raw bytes follow, button, column, row
-			return
-		}
-		if !d.ss3 && (b == 'M' || b == 'm') && len(d.csi) > 0 && d.csi[0] == '<' {
-			d.state = 0
-			d.sgrMouse(d.csi[1:], b == 'm')
-			return
-		}
-		if d.ss3 || (b >= 0x40 && b <= 0x7e) {
-			d.state = 0
-			k := csiKey(d.csi, b)
-			if k != 0 {
-				emit(k) // unknown sequences are swallowed
-			}
-			return
-		}
-		if len(d.csi) < csiMax {
-			d.csi = append(d.csi, b)
-		}
+		d.csiByte(b, emit)
 		return
 	case 3:
 		switch b {
@@ -198,6 +187,57 @@ func (d *Decoder) rune(b byte, emit func(Key)) {
 	}
 	d.utf = d.utf[:0]
 	emit(Key(r))
+}
+
+// csiByte takes one byte inside a CSI or SS3 sequence.
+func (d *Decoder) csiByte(b byte, emit func(Key)) {
+	if b == 0x1b { // a sequence cut short by the next one: start over
+		d.state = 1
+		return
+	}
+	if !d.ss3 && b == 'M' && len(d.csi) == 0 {
+		d.state = 5 // X10: three raw bytes follow, button, column, row
+		return
+	}
+	if !d.ss3 && (b == 'M' || b == 'm') && len(d.csi) > 0 && d.csi[0] == '<' {
+		d.state = 0
+		d.sgrMouse(d.csi[1:], b == 'm')
+		return
+	}
+	if d.ss3 || (b >= 0x40 && b <= 0x7e) {
+		d.state = 0
+		if !d.ss3 && b == '~' && d.pasteMark() {
+			return
+		}
+		k := csiKey(d.csi, b)
+		if k != 0 {
+			emit(k) // unknown sequences are swallowed
+		}
+		return
+	}
+	if len(d.csi) < csiMax {
+		d.csi = append(d.csi, b)
+	}
+}
+
+// pasteMark reads CSI 200~ and 201~, the brackets of a paste (keyin.c
+// paste_mark); false when the sequence was another one.
+func (d *Decoder) pasteMark() bool {
+	if len(d.csi) != 3 || d.csi[0] != '2' || d.csi[1] != '0' {
+		return false
+	}
+	p := PasteBegin
+	switch d.csi[2] {
+	case '0':
+	case '1':
+		p = PasteEnd
+	default:
+		return false
+	}
+	if d.OnPaste != nil {
+		d.OnPaste(p)
+	}
+	return true
 }
 
 // sgrMouse reads "b;x;y" of an SGR report (ESC [ < b;x;y M, m on release).

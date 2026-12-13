@@ -9,12 +9,13 @@ import (
 	"golang.org/x/term"
 )
 
-// Event is a key, a mouse report (Mouse set, Key 0), or Resize with no key
-// when the window changed size.
+// Event is a key, a mouse report (Mouse set, Key 0), a paste mark (Paste
+// set, Key 0), or Resize with no key when the window changed size.
 type Event struct {
 	Key    Key
 	Resize bool
 	Mouse  *Mouse
+	Paste  Paste
 }
 
 // How long the line stays quiet before a lone ESC counts as the key. Long
@@ -35,6 +36,7 @@ type Terminal struct {
 	paused bool
 	closed bool
 	mouse  bool
+	paste  bool
 
 	sizeMu sync.Mutex // apart from mu, so Size never waits out a read
 	w, h   int
@@ -75,7 +77,7 @@ func (t *Terminal) enter() error {
 		return err
 	}
 	t.old = old
-	_, err = t.out.WriteString("\x1b[?1049h\x1b[?7l\x1b[?25l" + t.mouseMode())
+	_, err = t.out.WriteString("\x1b[?1049h\x1b[?7l\x1b[?25l" + t.mouseMode() + t.pasteMode())
 	if err != nil {
 		return errors.Join(err, t.leave()) // never hand back a terminal left raw
 	}
@@ -87,6 +89,9 @@ func (t *Terminal) leave() error {
 	off := ""
 	if t.mouse {
 		off = mouseOff
+	}
+	if t.paste {
+		off += pasteOff
 	}
 	_, err := t.out.WriteString(off + "\x1b[0m\x1b[?25h\x1b[?7h\x1b[?1049l")
 	if t.old != nil {
@@ -183,6 +188,43 @@ func (t *Terminal) Mouse(on bool) error {
 	return err
 }
 
+const (
+	pasteOn  = "\x1b[?2004h"
+	pasteOff = "\x1b[?2004l"
+)
+
+func (t *Terminal) pasteMode() string {
+	if t.paste {
+		return pasteOn
+	}
+	return ""
+}
+
+// Paste asks the terminal to bracket pastes, which then arrive as keys
+// between a PasteBegin and a PasteEnd event, or to stop. Off, a pasted
+// newline is an Enter like any other. Suspend and Resume carry it as they
+// do the mouse.
+func (t *Terminal) Paste(on bool) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed {
+		return ErrClosed
+	}
+	if t.paste == on {
+		return nil
+	}
+	t.paste = on
+	if t.paused {
+		return nil
+	}
+	seq := pasteOff
+	if on {
+		seq = pasteOn
+	}
+	_, err := t.out.WriteString(seq)
+	return err
+}
+
 // Events closes when the terminal is gone (EOF, a hangup).
 func (t *Terminal) Events() <-chan Event {
 	return t.events
@@ -209,7 +251,10 @@ func (t *Terminal) size() (w, h int) {
 func (t *Terminal) loop() {
 	defer close(t.events)
 	var evs []Event
-	d := Decoder{OnMouse: func(m Mouse) { evs = append(evs, Event{Mouse: &m}) }}
+	d := Decoder{
+		OnMouse: func(m Mouse) { evs = append(evs, Event{Mouse: &m}) },
+		OnPaste: func(p Paste) { evs = append(evs, Event{Paste: p}) },
+	}
 	collect := func(k Key) { evs = append(evs, Event{Key: k}) }
 	buf := make([]byte, 256)
 	for {
